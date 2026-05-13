@@ -9,6 +9,101 @@ app.use(express.json());
 
 let reports = [];
 
+function toXY(lat, lng, originLat) {
+  const metersPerDegreeLat = 111320;
+  const metersPerDegreeLng = 111320 * Math.cos(originLat * Math.PI / 180);
+
+  return {
+    x: lng * metersPerDegreeLng,
+    y: lat * metersPerDegreeLat
+  };
+}
+
+function toLatLng(x, y, originLat) {
+  const metersPerDegreeLat = 111320;
+  const metersPerDegreeLng = 111320 * Math.cos(originLat * Math.PI / 180);
+
+  return {
+    lat: y / metersPerDegreeLat,
+    lng: x / metersPerDegreeLng
+  };
+}
+
+function lineIntersection(r1, r2) {
+  const originLat = (r1.lat + r2.lat) / 2;
+
+  const p1 = toXY(r1.lat, r1.lng, originLat);
+  const p2 = toXY(r2.lat, r2.lng, originLat);
+
+  const b1 = r1.bearing * Math.PI / 180;
+  const b2 = r2.bearing * Math.PI / 180;
+
+  const d1 = {
+    x: Math.sin(b1),
+    y: Math.cos(b1)
+  };
+
+  const d2 = {
+    x: Math.sin(b2),
+    y: Math.cos(b2)
+  };
+
+  const denominator = d1.x * d2.y - d1.y * d2.x;
+
+  if (Math.abs(denominator) < 0.000001) {
+    return null;
+  }
+
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+
+  const t = (dx * d2.y - dy * d2.x) / denominator;
+
+  if (t < 0) {
+    return null;
+  }
+
+  const ix = p1.x + t * d1.x;
+  const iy = p1.y + t * d1.y;
+
+  return toLatLng(ix, iy, originLat);
+}
+
+function estimateFireLocation() {
+  if (reports.length < 2) {
+    return null;
+  }
+
+  const recent = reports.slice(-3);
+  const intersections = [];
+
+  for (let i = 0; i < recent.length; i++) {
+    for (let j = i + 1; j < recent.length; j++) {
+      const point = lineIntersection(recent[i], recent[j]);
+
+      if (point) {
+        intersections.push(point);
+      }
+    }
+  }
+
+  if (intersections.length === 0) {
+    return null;
+  }
+
+  const avgLat =
+    intersections.reduce((sum, p) => sum + p.lat, 0) / intersections.length;
+
+  const avgLng =
+    intersections.reduce((sum, p) => sum + p.lng, 0) / intersections.length;
+
+  return {
+    lat: avgLat,
+    lng: avgLng,
+    intersections
+  };
+}
+
 app.post("/report", (req, res) => {
   const { lat, lng, bearing } = req.body;
 
@@ -32,16 +127,21 @@ app.post("/report", (req, res) => {
 
   res.json({
     ok: true,
-    report
+    report,
+    fireEstimate: estimateFireLocation()
   });
 });
 
 app.get("/reports", (req, res) => {
-  res.json(reports);
+  res.json({
+    reports,
+    fireEstimate: estimateFireLocation()
+  });
 });
 
 app.post("/clear", (req, res) => {
   reports = [];
+
   res.json({
     ok: true
   });
@@ -96,6 +196,7 @@ app.get("/", (req, res) => {
 <div id="panel">
   <strong>Fire MVP Backend Map</strong>
   <div id="count">Reports: 0</div>
+  <div id="estimate">Fire pin: waiting for 2 reports</div>
 
   <button onclick="clearReports()">
     Clear Reports
@@ -120,12 +221,16 @@ L.tileLayer(
 
 let layers = [];
 
+const fireIcon = L.divIcon({
+  html: "🔥",
+  className: "",
+  iconSize: [32, 32],
+  iconAnchor: [16, 16]
+});
+
 function destinationPoint(lat, lng, bearing, distanceMeters) {
-
   const R = 6371000;
-
   const brng = bearing * Math.PI / 180;
-
   const lat1 = lat * Math.PI / 180;
   const lng1 = lng * Math.PI / 180;
 
@@ -146,28 +251,22 @@ function destinationPoint(lat, lng, bearing, distanceMeters) {
 }
 
 async function loadReports() {
-
   const response = await fetch("/reports");
+  const data = await response.json();
 
-  const reports = await response.json();
+  const reports = data.reports;
+  const fireEstimate = data.fireEstimate;
 
   document.getElementById("count").innerText =
     "Reports: " + reports.length;
 
   layers.forEach(layer => map.removeLayer(layer));
-
   layers = [];
-
-  if (reports.length === 0) {
-    return;
-  }
 
   const bounds = [];
 
   reports.forEach((report, index) => {
-
     const start = [report.lat, report.lng];
-
     const end = destinationPoint(
       report.lat,
       report.lng,
@@ -184,7 +283,8 @@ async function loadReports() {
       "<strong>Report " + (index + 1) + "</strong><br>" +
       "Lat: " + report.lat + "<br>" +
       "Lng: " + report.lng + "<br>" +
-      "Bearing: " + report.bearing + "°"
+      "Bearing: " + report.bearing + "°<br>" +
+      "Time: " + report.time
     );
 
     const line = L.polyline(
@@ -199,13 +299,49 @@ async function loadReports() {
     layers.push(line);
   });
 
-  map.fitBounds(bounds, {
-    padding: [40, 40]
-  });
+  if (fireEstimate) {
+    const firePoint = [fireEstimate.lat, fireEstimate.lng];
+
+    const fireMarker = L.marker(firePoint, {
+      icon: fireIcon
+    }).addTo(map);
+
+    fireMarker.bindPopup(
+      "<strong>Estimated Fire Location</strong><br>" +
+      "Lat: " + fireEstimate.lat + "<br>" +
+      "Lng: " + fireEstimate.lng
+    );
+
+    const fireCircle = L.circle(firePoint, {
+      radius: 50,
+      color: "orange",
+      fillColor: "orange",
+      fillOpacity: 0.25
+    }).addTo(map);
+
+    layers.push(fireMarker);
+    layers.push(fireCircle);
+
+    bounds.push(firePoint);
+
+    document.getElementById("estimate").innerText =
+      "Fire pin: " +
+      fireEstimate.lat.toFixed(6) +
+      ", " +
+      fireEstimate.lng.toFixed(6);
+  } else {
+    document.getElementById("estimate").innerText =
+      "Fire pin: waiting for 2 good reports";
+  }
+
+  if (bounds.length > 0) {
+    map.fitBounds(bounds, {
+      padding: [40, 40]
+    });
+  }
 }
 
 async function clearReports() {
-
   await fetch("/clear", {
     method: "POST"
   });
