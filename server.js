@@ -181,12 +181,20 @@ app.get("/", (req, res) => {
       padding: 12px;
       border-radius: 8px;
       box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+      max-width: 320px;
     }
 
     button {
       padding: 8px 12px;
       margin-top: 8px;
       cursor: pointer;
+    }
+
+    a {
+      display: block;
+      margin-top: 8px;
+      color: blue;
+      font-weight: bold;
     }
   </style>
 </head>
@@ -197,6 +205,7 @@ app.get("/", (req, res) => {
   <strong>Fire MVP Backend Map</strong>
   <div id="count">Reports: 0</div>
   <div id="estimate">Fire pin: waiting for 2 reports</div>
+  <div id="shareLink"></div>
 
   <button onclick="clearReports()">
     Clear Reports
@@ -267,6 +276,7 @@ async function loadReports() {
 
   reports.forEach((report, index) => {
     const start = [report.lat, report.lng];
+
     const end = destinationPoint(
       report.lat,
       report.lng,
@@ -329,9 +339,20 @@ async function loadReports() {
       fireEstimate.lat.toFixed(6) +
       ", " +
       fireEstimate.lng.toFixed(6);
+
+    const googleMapsUrl =
+      "https://www.google.com/maps?q=" +
+      fireEstimate.lat +
+      "," +
+      fireEstimate.lng;
+
+    document.getElementById("shareLink").innerHTML =
+      '<a href="' + googleMapsUrl + '" target="_blank">Open fire pin in Google Maps</a>';
   } else {
     document.getElementById("estimate").innerText =
       "Fire pin: waiting for 2 good reports";
+
+    document.getElementById("shareLink").innerHTML = "";
   }
 
   if (bounds.length > 0) {
